@@ -220,7 +220,11 @@ let ocrWorkerPromise = null;
 function getOcrWorker() {
   if (!ocrWorkerPromise) {
     engineStatus.classList.remove('hidden');
-    ocrWorkerPromise = Tesseract.createWorker(['eng', 'jpn']).finally(() => {
+    ocrWorkerPromise = Tesseract.createWorker(['eng', 'jpn']).then(async (worker) => {
+      // 만화/일러스트처럼 텍스트가 말풍선 등에 띄엄띄엄 흩어진 이미지에 적합한 모드
+      await worker.setParameters({ tessedit_pageseg_mode: '11' });
+      return worker;
+    }).finally(() => {
       engineStatus.classList.add('hidden');
     });
   }
@@ -236,20 +240,44 @@ async function loadImageElement(url) {
   });
 }
 
-const OCR_MAX_DIMENSION = 1800; // 다운스케일 기준 - 클수록 정확하지만 느려짐
+const OCR_TARGET_DIMENSION = 2200; // 이 크기에 맞춰 확대/축소 - 클수록 정확하지만 느려짐
+const OCR_MAX_UPSCALE = 2; // 작은 이미지를 지나치게 확대해 흐려지는 것을 방지
+
+// 흑백 변환 + 대비 강화 (min-max 스트레칭) - 배경 무늬/색상에 묻힌 글자를 또렷하게 만들어 OCR 정확도를 높임
+function enhanceForOcr(ctx, w, h) {
+  const imgData = ctx.getImageData(0, 0, w, h);
+  const d = imgData.data;
+  const gray = new Uint8ClampedArray(w * h);
+  let min = 255, max = 0;
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const g = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    gray[p] = g;
+    if (g < min) min = g;
+    if (g > max) max = g;
+  }
+  const range = Math.max(max - min, 1);
+  for (let i = 0, p = 0; i < d.length; i += 4, p++) {
+    const stretched = ((gray[p] - min) / range) * 255;
+    d[i] = d[i + 1] = d[i + 2] = stretched;
+  }
+  ctx.putImageData(imgData, 0, 0);
+}
+
+function prepareOcrCanvas(imgEl) {
+  const maxSide = Math.max(imgEl.naturalWidth, imgEl.naturalHeight);
+  const scale = Math.min(OCR_TARGET_DIMENSION / maxSide, OCR_MAX_UPSCALE);
+  const c = document.createElement('canvas');
+  c.width = Math.round(imgEl.naturalWidth * scale);
+  c.height = Math.round(imgEl.naturalHeight * scale);
+  const ctx = c.getContext('2d');
+  ctx.drawImage(imgEl, 0, 0, c.width, c.height);
+  enhanceForOcr(ctx, c.width, c.height);
+  return { canvas: c, scale };
+}
 
 async function ocrLines(imgEl) {
   const worker = await getOcrWorker();
-  const scale = Math.min(1, OCR_MAX_DIMENSION / Math.max(imgEl.naturalWidth, imgEl.naturalHeight));
-
-  let target = imgEl;
-  if (scale < 1) {
-    const c = document.createElement('canvas');
-    c.width = Math.round(imgEl.naturalWidth * scale);
-    c.height = Math.round(imgEl.naturalHeight * scale);
-    c.getContext('2d').drawImage(imgEl, 0, 0, c.width, c.height);
-    target = c;
-  }
+  const { canvas: target, scale } = prepareOcrCanvas(imgEl);
 
   const { data } = await worker.recognize(target);
   const invScale = 1 / scale;
