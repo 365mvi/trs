@@ -6,6 +6,7 @@
 <title>이미지 번역기</title>
 <script src="https://cdn.tailwindcss.com"></script>
 <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<script src="config.local.js" onerror="this.remove()"></script>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700&display=swap" rel="stylesheet">
 <style>
@@ -27,7 +28,7 @@
         <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-blue-500"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
         이미지 번역기
       </h1>
-      <p class="text-slate-500">영어/일본어 이미지 여러 장을 한 번에 자연스러운 한국어로 번역합니다. 브라우저에서 바로 동작하며 API 키가 필요 없습니다.</p>
+      <p class="text-slate-500">영어/일본어 이미지 여러 장을 한 번에 자연스러운 한국어로 번역합니다. 기본은 브라우저 안에서 무료로 동작하고, Gemini API 키가 있으면 인식 품질을 높일 수 있습니다.</p>
     </div>
 
     <!-- 설정 카드 -->
@@ -36,6 +37,22 @@
         <span class="text-xl mt-[-2px]">⚠️</span>
         <p id="global-error-text" class="text-sm leading-relaxed"></p>
       </div>
+
+      <!-- Gemini API 키 (선택사항) -->
+      <details class="mb-6 bg-slate-50 rounded-xl border border-slate-200 p-4">
+        <summary class="text-sm font-bold text-slate-600 cursor-pointer select-none">
+          ⚙️ Gemini API 키 (선택사항 — <span id="key-status">없음, 무료 로컬 OCR 사용 중</span>)
+        </summary>
+        <div class="flex gap-2 mt-3">
+          <input type="password" id="api-key" placeholder="AIzaSy... (입력 시 이 브라우저에만 저장됨)"
+            class="flex-1 px-4 py-2.5 rounded-lg border border-slate-300 focus:outline-none focus:ring-2 focus:ring-blue-500 transition-shadow font-mono text-sm">
+          <button id="save-key-btn" class="px-5 py-2.5 bg-slate-800 hover:bg-slate-900 text-white text-sm font-medium rounded-lg transition-colors whitespace-nowrap">저장</button>
+        </div>
+        <p class="text-xs text-slate-400 mt-2 leading-relaxed">
+          키가 있으면 Gemini가 텍스트 인식+번역을 담당해 정확도가 훨씬 높아지고, 실패 시 자동으로 무료 로컬 OCR로 대체됩니다.
+          이 브라우저의 로컬 저장소에만 저장되며 저장소(GitHub)에는 올라가지 않습니다.
+        </p>
+      </details>
 
       <!-- 모드 선택 -->
       <div class="flex flex-col sm:flex-row items-center justify-center gap-4 mb-6 bg-slate-50 p-2 rounded-xl border border-slate-200">
@@ -124,6 +141,9 @@ let lightboxIndex = 0;
 
 // ---------- DOM ----------
 const engineStatus = document.getElementById('engine-status');
+const apiKeyInput = document.getElementById('api-key');
+const saveKeyBtn = document.getElementById('save-key-btn');
+const keyStatus = document.getElementById('key-status');
 
 const dropzone = document.getElementById('dropzone');
 const fileInput = document.getElementById('file-input');
@@ -149,6 +169,35 @@ function escapeHtml(str) {
   div.textContent = str == null ? '' : str;
   return div.innerHTML;
 }
+
+// ---------- Gemini API 키 (선택사항) ----------
+function getApiKey() {
+  return (window.GEMINI_API_KEY || localStorage.getItem('gemini_api_key') || apiKeyInput.value.trim() || '').trim();
+}
+
+function refreshKeyStatus() {
+  if (window.GEMINI_API_KEY) {
+    keyStatus.textContent = 'config.local.js에서 자동 적용됨 (Gemini 사용 중)';
+  } else if (getApiKey()) {
+    keyStatus.textContent = '저장됨 (Gemini 사용 중)';
+  } else {
+    keyStatus.textContent = '없음, 무료 로컬 OCR 사용 중';
+  }
+}
+
+apiKeyInput.value = window.GEMINI_API_KEY ? '' : (localStorage.getItem('gemini_api_key') || '');
+if (window.GEMINI_API_KEY) {
+  apiKeyInput.placeholder = 'config.local.js에서 자동으로 적용되었습니다';
+  apiKeyInput.disabled = true;
+}
+refreshKeyStatus();
+
+saveKeyBtn.addEventListener('click', () => {
+  localStorage.setItem('gemini_api_key', apiKeyInput.value.trim());
+  refreshKeyStatus();
+  saveKeyBtn.textContent = '저장됨 ✓';
+  setTimeout(() => { saveKeyBtn.textContent = '저장'; }, 1200);
+});
 
 function showGlobalError(msg) {
   globalErrorText.textContent = msg;
@@ -318,14 +367,132 @@ async function translateToKorean(text) {
   }
 }
 
-async function extractAndTranslate(imgEl) {
+async function extractAndTranslateLocal(imgEl) {
   const lines = await ocrLines(imgEl);
-  const pairs = await Promise.all(lines.map(async (line) => ({
+  return Promise.all(lines.map(async (line) => ({
     original: line.text,
     korean: await translateToKorean(line.text),
     box: line.box,
   })));
-  return pairs;
+}
+
+// ---------- Gemini (선택사항 - 키가 있을 때만 사용, 인식 품질이 훨씬 좋음) ----------
+function imgToDataUrl(imgEl) {
+  const c = document.createElement('canvas');
+  c.width = imgEl.naturalWidth;
+  c.height = imgEl.naturalHeight;
+  c.getContext('2d').drawImage(imgEl, 0, 0);
+  return c.toDataURL('image/png');
+}
+
+async function extractAndTranslateGemini(imgEl, apiKey) {
+  const dataUrl = imgToDataUrl(imgEl);
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent`;
+  const prompt = `이 이미지에 있는 모든 텍스트(대사, 효과음, 배경 글씨 등 - 일본어 또는 영어)를 찾아서 한국어로 번역해주세요.
+[번역 지침]
+1. 어색한 기계 번역(직역)을 절대 피하고, 상황과 감정, 분위기에 맞게 100% 자연스러운 한국어로 의역(로컬라이징)해주세요.
+2. 인터넷 은어, 밈, 사투리, 말장난 등이 있다면 한국 독자가 이해하기 쉬운 적절한 표현으로 대체하세요.
+3. 의성어와 의태어(효과음)도 한국어 표현으로 번역하세요.
+4. 텍스트가 있는 위치마다 box_2d(경계상자)를 [ymin, xmin, ymax, xmax] 형식으로, 이미지 전체를 0~1000으로 정규화해서 함께 반환하세요.
+결과는 반드시 아래 JSON 배열 형식으로만 반환해주세요. 다른 설명은 생략하세요.
+[
+  { "original": "원문", "korean": "자연스러운 한국어 번역", "box_2d": [ymin, xmin, ymax, xmax] }
+]`;
+
+  const payload = {
+    contents: [{
+      role: 'user',
+      parts: [
+        { text: prompt },
+        { inlineData: { mimeType: 'image/png', data: dataUrl.split(',')[1] } }
+      ]
+    }],
+    safetySettings: [
+      { category: 'HARM_CATEGORY_HARASSMENT', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_HATE_SPEECH', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_SEXUALLY_EXPLICIT', threshold: 'BLOCK_NONE' },
+      { category: 'HARM_CATEGORY_DANGEROUS_CONTENT', threshold: 'BLOCK_NONE' }
+    ],
+    generationConfig: {
+      responseMimeType: 'application/json',
+      maxOutputTokens: 4096, // 반복 생성 등으로 응답이 무한정 길어지는 것을 방지
+      responseSchema: {
+        type: 'ARRAY',
+        items: {
+          type: 'OBJECT',
+          properties: {
+            original: { type: 'STRING' },
+            korean: { type: 'STRING' },
+            box_2d: { type: 'ARRAY', items: { type: 'NUMBER' } }
+          }
+        }
+      }
+    }
+  };
+
+  // 응답이 반복 생성 등으로 멈추는 경우를 대비해 30초 타임아웃 후 자동으로 무료 로컬 OCR로 대체
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), 30000);
+  let res;
+  try {
+    res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': apiKey },
+      body: JSON.stringify(payload),
+      signal: controller.signal
+    });
+  } catch (err) {
+    if (err.name === 'AbortError') throw new Error('Gemini 응답 시간 초과 (30초)');
+    throw err;
+  } finally {
+    clearTimeout(timeoutId);
+  }
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error?.message || `Gemini API 오류: ${res.status}`);
+  if (!data.candidates || data.candidates.length === 0) {
+    const reason = data.promptFeedback?.blockReason;
+    throw new Error(reason ? `Gemini 응답 차단됨 (사유: ${reason})` : 'Gemini가 응답을 생성하지 못했습니다.');
+  }
+  const textResponse = data.candidates[0].content?.parts?.[0]?.text;
+  if (!textResponse) throw new Error('Gemini 텍스트 결과를 받지 못했습니다.');
+  const raw = JSON.parse(textResponse);
+
+  // 드물게 모델이 같은 문구를 반복 생성하는 경우가 있어, 비정상적으로 긴 항목은 걸러냄
+  const MAX_LINE_LENGTH = 300;
+  const cleaned = raw.filter((item) =>
+    typeof item.original === 'string' && typeof item.korean === 'string' &&
+    item.original.length <= MAX_LINE_LENGTH && item.korean.length <= MAX_LINE_LENGTH
+  );
+  if (raw.length > 0 && cleaned.length === 0) {
+    throw new Error('Gemini 응답이 비정상적입니다 (반복 생성 등). 다시 시도하거나 무료 로컬 OCR로 대체합니다.');
+  }
+
+  return cleaned.map((item) => {
+    const [ymin, xmin, ymax, xmax] = Array.isArray(item.box_2d) && item.box_2d.length === 4 ? item.box_2d : [0, 0, 0, 0];
+    return {
+      original: item.original,
+      korean: item.korean,
+      box: [
+        (xmin / 1000) * imgEl.naturalWidth,
+        (ymin / 1000) * imgEl.naturalHeight,
+        (xmax / 1000) * imgEl.naturalWidth,
+        (ymax / 1000) * imgEl.naturalHeight,
+      ],
+    };
+  });
+}
+
+// Gemini 키가 있으면 우선 사용하고, 실패하면 무료 로컬 OCR로 자동 대체
+async function extractAndTranslate(imgEl) {
+  const apiKey = getApiKey();
+  if (apiKey) {
+    try {
+      return await extractAndTranslateGemini(imgEl, apiKey);
+    } catch (err) {
+      console.warn('Gemini 처리 실패, 무료 로컬 OCR로 대체합니다:', err);
+    }
+  }
+  return extractAndTranslateLocal(imgEl);
 }
 
 // ---------- 캔버스 오버레이 ----------
