@@ -1,0 +1,556 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>이미지 번역기</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Noto+Sans+KR:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  body { font-family: "Noto Sans KR", "Malgun Gothic", sans-serif; }
+  @keyframes shimmer { 0% { transform: translateX(-100%); } 100% { transform: translateX(100%); } }
+  .shimmer { animation: shimmer 2s infinite; }
+  ::-webkit-scrollbar { height: 8px; width: 8px; }
+  ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+  /* Tailwind의 flex 유틸리티가 [hidden]의 기본 display:none보다 우선 적용되는 것을 방지 */
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body class="min-h-screen bg-slate-50 p-4 md:p-8 text-slate-800">
+  <div class="max-w-6xl mx-auto space-y-6">
+
+    <!-- 헤더 -->
+    <div class="text-center space-y-2 mb-8">
+      <h1 class="text-3xl md:text-4xl font-extrabold text-slate-900 flex items-center justify-center gap-3">
+        <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-blue-500"><path d="m5 8 6 6"/><path d="m4 14 6-6 2-3"/><path d="M2 5h12"/><path d="M7 2h1"/><path d="m22 22-5-10-5 10"/><path d="M14 18h6"/></svg>
+        이미지 번역기
+      </h1>
+      <p class="text-slate-500">영어/일본어 이미지 여러 장을 한 번에 자연스러운 한국어로 번역합니다. 브라우저에서 바로 동작하며 API 키가 필요 없습니다.</p>
+    </div>
+
+    <!-- 설정 카드 -->
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+      <div id="global-error" class="hidden mb-6 p-4 bg-red-50 text-red-700 border border-red-200 rounded-lg items-start gap-3">
+        <span class="text-xl mt-[-2px]">⚠️</span>
+        <p id="global-error-text" class="text-sm leading-relaxed"></p>
+      </div>
+
+      <!-- 모드 선택 -->
+      <div class="flex flex-col sm:flex-row items-center justify-center gap-4 mb-6 bg-slate-50 p-2 rounded-xl border border-slate-200">
+        <button type="button" id="mode-text" data-mode="text"
+          class="mode-btn flex-1 w-full sm:w-auto px-6 py-3 rounded-lg font-bold transition-all duration-200 text-slate-500 hover:bg-slate-200">
+          📝 텍스트만 추출
+        </button>
+        <button type="button" id="mode-image" data-mode="image"
+          class="mode-btn flex-1 w-full sm:w-auto px-6 py-3 rounded-lg font-bold transition-all duration-200 bg-purple-500 text-white shadow-md transform scale-[1.02]">
+          🎨 이미지에 번역 덮어쓰기
+        </button>
+      </div>
+
+      <!-- 드롭존 -->
+      <div id="dropzone"
+        class="border-2 border-dashed border-slate-300 rounded-xl p-10 text-center hover:bg-slate-50 hover:border-blue-400 transition-colors cursor-pointer group">
+        <input type="file" id="file-input" accept="image/*" multiple class="hidden">
+        <div class="flex flex-col items-center gap-3 pointer-events-none">
+          <div class="p-4 bg-blue-50 rounded-full text-blue-500 group-hover:scale-110 transition-transform">
+            <svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/></svg>
+          </div>
+          <p class="font-medium text-slate-700">여러 장의 이미지를 드래그하거나 클릭하여 업로드하세요.</p>
+          <p class="text-sm text-slate-400">Ctrl(Cmd) 키를 누르고 여러 장을 동시에 선택할 수 있습니다.</p>
+        </div>
+      </div>
+    </div>
+
+    <!-- 파일 목록 / 진행 상태 -->
+    <div id="file-list-card" class="hidden bg-white rounded-2xl shadow-sm border border-slate-200 p-6">
+      <div class="flex flex-col md:flex-row justify-between items-center mb-6 gap-4">
+        <h2 class="text-xl font-bold text-slate-800 flex items-center gap-2">
+          <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-blue-500"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
+          작업 목록 (<span id="file-count">0</span>장)
+        </h2>
+        <button id="start-btn"
+          class="px-8 py-3 rounded-xl font-bold text-white shadow-sm transition-all bg-blue-600 hover:bg-blue-700 hover:shadow-md">
+          순차 번역 시작
+        </button>
+      </div>
+
+      <p id="engine-status" class="hidden text-sm text-blue-600 mb-4">⏳ OCR 엔진 준비 중입니다 (최초 1회만, 몇 초 정도 걸릴 수 있어요)...</p>
+
+      <!-- 진행률 -->
+      <div id="progress-section" class="hidden mb-8 space-y-2">
+        <div class="flex justify-between text-sm font-medium text-slate-600">
+          <span>진행률</span>
+          <span id="progress-pct">0%</span>
+        </div>
+        <div class="w-full bg-slate-100 rounded-full h-3 overflow-hidden">
+          <div id="progress-bar" class="bg-blue-500 h-full transition-all duration-300 ease-out relative" style="width:0%">
+            <div class="absolute inset-0 bg-white/20 w-full shimmer"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 썸네일 스트립 -->
+      <div id="thumbnails" class="flex overflow-x-auto gap-3 pb-2"></div>
+    </div>
+
+    <!-- 상세 결과 -->
+    <div id="detail-section" class="space-y-6"></div>
+  </div>
+
+  <!-- 라이트박스 -->
+  <div id="lightbox" hidden class="fixed inset-0 z-[100] flex items-center justify-center bg-black/80 backdrop-blur-sm p-4 sm:p-8">
+    <button id="lightbox-close" class="absolute top-6 right-6 text-white bg-black/50 hover:bg-black/80 rounded-full p-2 transition-colors">
+      <svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+    </button>
+    <button id="lightbox-prev" class="absolute left-4 sm:left-8 top-1/2 -translate-y-1/2 text-white bg-black/30 hover:bg-black/60 rounded-full p-3 transition-colors">
+      <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="15 18 9 12 15 6"/></svg>
+    </button>
+    <img id="lightbox-img" src="" alt="확대 이미지" class="max-w-full max-h-full object-contain rounded-lg shadow-2xl">
+    <button id="lightbox-next" class="absolute right-4 sm:right-8 top-1/2 -translate-y-1/2 text-white bg-black/30 hover:bg-black/60 rounded-full p-3 transition-colors">
+      <svg xmlns="http://www.w3.org/2000/svg" width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 18 15 12 9 6"/></svg>
+    </button>
+    <div id="lightbox-caption" class="absolute bottom-6 left-1/2 -translate-x-1/2 text-white text-sm bg-black/50 px-4 py-1.5 rounded-full"></div>
+  </div>
+
+<script>
+// ---------- 상태 ----------
+let files = [];       // {id, file, previewUrl, imgEl, status, pairs, resultDataUrl, error}
+let mode = 'image';   // 'text' | 'image'
+let isProcessing = false;
+let lightboxSet = [];
+let lightboxIndex = 0;
+
+// ---------- DOM ----------
+const engineStatus = document.getElementById('engine-status');
+
+const dropzone = document.getElementById('dropzone');
+const fileInput = document.getElementById('file-input');
+const globalError = document.getElementById('global-error');
+const globalErrorText = document.getElementById('global-error-text');
+const fileListCard = document.getElementById('file-list-card');
+const fileCountEl = document.getElementById('file-count');
+const startBtn = document.getElementById('start-btn');
+const progressSection = document.getElementById('progress-section');
+const progressBar = document.getElementById('progress-bar');
+const progressPct = document.getElementById('progress-pct');
+const thumbnails = document.getElementById('thumbnails');
+const detailSection = document.getElementById('detail-section');
+
+const lightbox = document.getElementById('lightbox');
+const lightboxImg = document.getElementById('lightbox-img');
+const lightboxCaption = document.getElementById('lightbox-caption');
+const lightboxPrev = document.getElementById('lightbox-prev');
+const lightboxNext = document.getElementById('lightbox-next');
+
+function escapeHtml(str) {
+  const div = document.createElement('div');
+  div.textContent = str == null ? '' : str;
+  return div.innerHTML;
+}
+
+function showGlobalError(msg) {
+  globalErrorText.textContent = msg;
+  globalError.classList.remove('hidden');
+  globalError.classList.add('flex');
+}
+function clearGlobalError() {
+  globalError.classList.add('hidden');
+  globalError.classList.remove('flex');
+}
+
+// ---------- 모드 선택 ----------
+document.querySelectorAll('.mode-btn').forEach((btn) => {
+  btn.addEventListener('click', () => {
+    if (isProcessing) return;
+    mode = btn.dataset.mode;
+    document.querySelectorAll('.mode-btn').forEach((b) => {
+      const active = b.dataset.mode === mode;
+      const color = b.dataset.mode === 'text' ? 'bg-blue-500' : 'bg-purple-500';
+      b.className = `mode-btn flex-1 w-full sm:w-auto px-6 py-3 rounded-lg font-bold transition-all duration-200 ${
+        active ? color + ' text-white shadow-md transform scale-[1.02]' : 'text-slate-500 hover:bg-slate-200'
+      }`;
+    });
+  });
+});
+
+// ---------- 드래그 앤 드롭 / 파일 선택 ----------
+dropzone.addEventListener('click', () => { if (!isProcessing) fileInput.click(); });
+dropzone.addEventListener('dragover', (e) => { e.preventDefault(); dropzone.classList.add('border-blue-400', 'bg-blue-50/40'); });
+dropzone.addEventListener('dragleave', () => { dropzone.classList.remove('border-blue-400', 'bg-blue-50/40'); });
+dropzone.addEventListener('drop', (e) => {
+  e.preventDefault();
+  dropzone.classList.remove('border-blue-400', 'bg-blue-50/40');
+  if (e.dataTransfer.files && e.dataTransfer.files.length > 0) handleFilesAdded(e.dataTransfer.files);
+});
+fileInput.addEventListener('change', (e) => {
+  if (e.target.files && e.target.files.length > 0) handleFilesAdded(e.target.files);
+  e.target.value = null;
+});
+
+function handleFilesAdded(selected) {
+  const added = Array.from(selected).filter((f) => f.type.startsWith('image/')).map((file) => ({
+    id: Math.random().toString(36).slice(2) + Date.now(),
+    file,
+    previewUrl: URL.createObjectURL(file),
+    status: 'idle', // idle | processing | done | error
+    pairs: null,
+    resultDataUrl: null,
+    error: null,
+  }));
+  if (added.length === 0) {
+    showGlobalError('이미지 파일만 업로드 가능합니다.');
+    return;
+  }
+  clearGlobalError();
+  files = files.concat(added);
+  renderAll();
+}
+
+function removeFile(id) {
+  const f = files.find((x) => x.id === id);
+  if (f && f.previewUrl) URL.revokeObjectURL(f.previewUrl);
+  files = files.filter((x) => x.id !== id);
+  renderAll();
+}
+
+// ---------- 브라우저 내 OCR (Tesseract.js) ----------
+let ocrWorkerPromise = null;
+function getOcrWorker() {
+  if (!ocrWorkerPromise) {
+    engineStatus.classList.remove('hidden');
+    ocrWorkerPromise = Tesseract.createWorker(['eng', 'jpn']).finally(() => {
+      engineStatus.classList.add('hidden');
+    });
+  }
+  return ocrWorkerPromise;
+}
+
+async function loadImageElement(url) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => resolve(img);
+    img.onerror = reject;
+    img.src = url;
+  });
+}
+
+const OCR_MAX_DIMENSION = 1800; // 다운스케일 기준 - 클수록 정확하지만 느려짐
+
+async function ocrLines(imgEl) {
+  const worker = await getOcrWorker();
+  const scale = Math.min(1, OCR_MAX_DIMENSION / Math.max(imgEl.naturalWidth, imgEl.naturalHeight));
+
+  let target = imgEl;
+  if (scale < 1) {
+    const c = document.createElement('canvas');
+    c.width = Math.round(imgEl.naturalWidth * scale);
+    c.height = Math.round(imgEl.naturalHeight * scale);
+    c.getContext('2d').drawImage(imgEl, 0, 0, c.width, c.height);
+    target = c;
+  }
+
+  const { data } = await worker.recognize(target);
+  const invScale = 1 / scale;
+
+  return (data.lines || [])
+    .filter((l) => l.text.trim() && l.confidence >= 40)
+    .map((l) => ({
+      text: cleanOcrText(l.text.trim()),
+      box: [l.bbox.x0 * invScale, l.bbox.y0 * invScale, l.bbox.x1 * invScale, l.bbox.y1 * invScale],
+    }));
+}
+
+// 일본어는 띄어쓰기가 없는데, Tesseract가 단어 사이에 공백을 끼워넣는 경우가 있어 제거
+function cleanOcrText(text) {
+  const nonSpaceLen = text.replace(/\s/g, '').length || 1;
+  const cjkCount = (text.match(/[぀-ヿ㐀-鿿]/g) || []).length;
+  if (cjkCount / nonSpaceLen > 0.3) return text.replace(/\s+/g, '');
+  return text;
+}
+
+// ---------- 무료 번역 (API 키 불필요) ----------
+async function translateToKorean(text) {
+  try {
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ko&dt=t&q=${encodeURIComponent(text)}`;
+    const res = await fetch(url);
+    if (!res.ok) throw new Error('google translate failed');
+    const data = await res.json();
+    return data[0].map((seg) => seg[0]).join('');
+  } catch (err) {
+    try {
+      const url2 = `https://api.mymemory.translated.net/get?q=${encodeURIComponent(text)}&langpair=en|ko`;
+      const res2 = await fetch(url2);
+      const data2 = await res2.json();
+      return data2.responseData?.translatedText || text;
+    } catch (err2) {
+      return text;
+    }
+  }
+}
+
+async function extractAndTranslate(imgEl) {
+  const lines = await ocrLines(imgEl);
+  const pairs = await Promise.all(lines.map(async (line) => ({
+    original: line.text,
+    korean: await translateToKorean(line.text),
+    box: line.box,
+  })));
+  return pairs;
+}
+
+// ---------- 캔버스 오버레이 ----------
+function averageColor(ctx, x, y, w, h) {
+  x = Math.max(0, Math.round(x));
+  y = Math.max(0, Math.round(y));
+  w = Math.max(1, Math.round(w));
+  h = Math.max(1, Math.round(h));
+  const { data } = ctx.getImageData(x, y, w, h);
+  let r = 0, g = 0, b = 0, n = 0;
+  for (let i = 0; i < data.length; i += 4) { r += data[i]; g += data[i + 1]; b += data[i + 2]; n++; }
+  if (n === 0) return [255, 255, 255];
+  return [r / n, g / n, b / n];
+}
+
+function fitFontSize(ctx, text, boxWidth, boxHeight) {
+  let size = Math.max(Math.floor(boxHeight * 0.8), 10);
+  while (size > 8) {
+    ctx.font = `${size}px "Noto Sans KR", sans-serif`;
+    if (ctx.measureText(text).width <= boxWidth || size <= 10) return size;
+    size -= 2;
+  }
+  return 10;
+}
+
+async function drawOverlay(imgEl, items) {
+  const canvas = document.createElement('canvas');
+  canvas.width = imgEl.naturalWidth;
+  canvas.height = imgEl.naturalHeight;
+  const ctx = canvas.getContext('2d');
+  ctx.drawImage(imgEl, 0, 0);
+
+  try { await document.fonts.load('700 32px "Noto Sans KR"'); } catch (e) { /* 폰트 로딩 실패시 기본 폰트로 진행 */ }
+
+  for (const item of items) {
+    if (!Array.isArray(item.box) || item.box.length !== 4 || !item.korean) continue;
+    const [left, top, right, bottom] = item.box;
+    const w = Math.max(right - left, 1);
+    const h = Math.max(bottom - top, 1);
+
+    const bg = averageColor(ctx, left, top, w, h);
+    ctx.fillStyle = `rgb(${bg[0]}, ${bg[1]}, ${bg[2]})`;
+    ctx.fillRect(left, top, w, h);
+
+    const brightness = 0.299 * bg[0] + 0.587 * bg[1] + 0.114 * bg[2];
+    ctx.fillStyle = brightness > 140 ? '#141414' : '#f5f5f5';
+    ctx.textBaseline = 'top';
+    const fontSize = fitFontSize(ctx, item.korean, w, h);
+    ctx.font = `${fontSize}px "Noto Sans KR", sans-serif`;
+    ctx.fillText(item.korean, left, top);
+  }
+
+  return canvas.toDataURL('image/png');
+}
+
+// ---------- 번역 시작 ----------
+startBtn.addEventListener('click', async () => {
+  const targets = files.filter((f) => f.status === 'idle' || f.status === 'error');
+  if (targets.length === 0 || isProcessing) return;
+
+  isProcessing = true;
+  clearGlobalError();
+  progressSection.classList.remove('hidden');
+  renderAll();
+
+  let completed = files.length - targets.length;
+  setProgress(completed, files.length);
+
+  for (const item of files) {
+    if (item.status === 'done') continue;
+    item.status = 'processing';
+    item.error = null;
+    renderAll();
+
+    try {
+      const imgEl = await loadImageElement(item.previewUrl);
+      const pairs = await extractAndTranslate(imgEl);
+      item.pairs = pairs || [];
+
+      if (mode === 'image') {
+        item.resultDataUrl = await drawOverlay(imgEl, item.pairs);
+      }
+      item.status = 'done';
+    } catch (err) {
+      item.status = 'error';
+      item.error = err.message || '처리 실패';
+    }
+
+    completed++;
+    setProgress(completed, files.length);
+    renderAll();
+  }
+
+  isProcessing = false;
+  renderAll();
+});
+
+function setProgress(done, total) {
+  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+  progressBar.style.width = pct + '%';
+  progressPct.textContent = pct + '%';
+}
+
+// ---------- 렌더링 ----------
+function renderAll() {
+  fileListCard.classList.toggle('hidden', files.length === 0);
+  fileCountEl.textContent = files.length;
+
+  const allDone = files.length > 0 && files.every((f) => f.status === 'done');
+  startBtn.disabled = isProcessing || allDone;
+  startBtn.textContent = isProcessing ? '번역 진행 중...' : '순차 번역 시작';
+  startBtn.className = `px-8 py-3 rounded-xl font-bold text-white shadow-sm transition-all ${
+    isProcessing || allDone ? 'bg-slate-300 cursor-not-allowed' : 'bg-blue-600 hover:bg-blue-700 hover:shadow-md'
+  }`;
+
+  renderThumbnails();
+  renderDetails();
+}
+
+function statusBorder(status) {
+  return status === 'processing' ? 'border-blue-500'
+    : status === 'done' ? 'border-green-400'
+    : status === 'error' ? 'border-red-400'
+    : 'border-slate-200';
+}
+
+function renderThumbnails() {
+  thumbnails.innerHTML = files.map((item, idx) => `
+    <div class="relative group shrink-0">
+      <img src="${item.previewUrl}" alt="thumbnail" class="w-20 h-20 object-cover rounded-lg border-2 ${statusBorder(item.status)}">
+      <div class="absolute inset-0 flex items-center justify-center bg-black/10 rounded-lg pointer-events-none">
+        ${item.status === 'processing' ? '<div class="animate-spin rounded-full h-6 w-6 border-2 border-white border-t-transparent"></div>' : ''}
+        ${item.status === 'done' ? '<div class="bg-green-500 text-white rounded-full p-1"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"/></svg></div>' : ''}
+        ${item.status === 'error' ? '<div class="bg-red-500 text-white rounded-full p-1"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg></div>' : ''}
+      </div>
+      ${!isProcessing && item.status !== 'processing' ? `
+        <button data-remove="${item.id}" class="absolute -top-2 -right-2 bg-red-500 text-white rounded-full p-1 opacity-0 group-hover:opacity-100 transition-opacity shadow-sm hover:bg-red-600">
+          <svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
+        </button>` : ''}
+      <div class="text-center text-xs text-slate-500 mt-1 font-medium">${idx + 1}번</div>
+    </div>
+  `).join('');
+
+  thumbnails.querySelectorAll('[data-remove]').forEach((btn) => {
+    btn.addEventListener('click', () => removeFile(btn.dataset.remove));
+  });
+}
+
+function renderDetails() {
+  const active = files.filter((f) => f.status !== 'idle');
+  if (active.length === 0) { detailSection.innerHTML = ''; return; }
+
+  detailSection.innerHTML = `<h3 class="text-xl font-bold text-slate-800 ml-2">상세 결과</h3>` + active.map((item, index) => `
+    <div class="bg-white rounded-2xl shadow-sm border border-slate-200 overflow-hidden flex flex-col md:flex-row">
+      <div class="md:w-1/2 p-4 bg-slate-50 border-b md:border-b-0 md:border-r border-slate-200 flex flex-col justify-center items-center relative min-h-[300px]">
+        <div class="absolute top-4 left-4 bg-slate-800 text-white text-xs px-2 py-1 rounded font-bold">원본</div>
+        <img data-original="${item.id}" src="${item.previewUrl}" alt="원본"
+          class="max-w-full max-h-[500px] object-contain rounded shadow-sm cursor-zoom-in hover:opacity-90 transition-opacity" title="클릭하여 확대">
+      </div>
+
+      <div class="md:w-1/2 p-6 flex flex-col min-h-[300px]">
+        <div class="mb-4">
+          <span class="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${
+            item.status === 'done' ? 'bg-green-100 text-green-800' : item.status === 'processing' ? 'bg-blue-100 text-blue-800' : 'bg-red-100 text-red-800'
+          }">
+            ${item.status === 'processing' ? '번역 중...' : item.status === 'done' ? '번역 완료' : '오류 발생'}
+          </span>
+        </div>
+
+        ${item.status === 'processing' ? `
+          <div class="flex-1 flex flex-col items-center justify-center text-slate-400 space-y-4">
+            <div class="animate-spin rounded-full h-10 w-10 border-4 border-slate-100 border-t-blue-500"></div>
+            <p class="animate-pulse text-sm">텍스트를 인식하고 번역하고 있습니다...</p>
+          </div>` : ''}
+
+        ${item.status === 'error' ? `
+          <div class="flex-1 flex items-center justify-center text-red-500 text-sm text-center bg-red-50 rounded-lg p-4">
+            ${escapeHtml(item.error)}
+          </div>` : ''}
+
+        ${item.status === 'done' && mode === 'text' ? `
+          <div class="flex-1 overflow-y-auto pr-2 space-y-3">
+            ${item.pairs && item.pairs.length ? item.pairs.map((p) => `
+              <div class="p-3 bg-slate-50 border border-slate-100 rounded-lg">
+                <p class="text-xs text-slate-500 mb-1 select-all">${escapeHtml(p.original)}</p>
+                <p class="text-sm font-bold text-slate-900 select-all">${escapeHtml(p.korean)}</p>
+              </div>`).join('') : '<div class="h-full flex items-center justify-center text-slate-400 text-sm">인식된 텍스트가 없습니다.</div>'}
+          </div>` : ''}
+
+        ${item.status === 'done' && mode === 'image' ? `
+          <div class="flex-1 flex flex-col items-center justify-center gap-4">
+            ${item.resultDataUrl ? `
+              <img data-result="${item.id}" src="${item.resultDataUrl}" alt="번역됨"
+                class="max-w-full max-h-[400px] object-contain rounded shadow-sm border border-slate-200 cursor-zoom-in hover:opacity-90 transition-opacity" title="클릭하여 확대">
+              <a href="${item.resultDataUrl}" download="translated_${index + 1}.png"
+                class="text-sm px-4 py-2 bg-slate-100 hover:bg-slate-200 text-slate-800 font-medium rounded-lg transition-colors">결과 이미지 다운로드</a>
+            ` : '<div class="text-slate-400 text-sm">이미지 생성에 실패했습니다.</div>'}
+          </div>` : ''}
+      </div>
+    </div>
+  `).join('');
+
+  detailSection.querySelectorAll('[data-original]').forEach((img) => {
+    img.addEventListener('click', () => openLightbox('original', img.dataset.original));
+  });
+  detailSection.querySelectorAll('[data-result]').forEach((img) => {
+    img.addEventListener('click', () => openLightbox('result', img.dataset.result));
+  });
+}
+
+// ---------- 라이트박스 ----------
+function openLightbox(type, fileId) {
+  if (type === 'result') {
+    lightboxSet = files.filter((f) => f.status === 'done' && f.resultDataUrl).map((f) => f.id);
+  } else {
+    lightboxSet = [fileId];
+  }
+  lightboxIndex = lightboxSet.indexOf(fileId);
+  if (lightboxIndex < 0) lightboxIndex = 0;
+  updateLightboxView(type);
+  lightbox.hidden = false;
+  lightboxPrev.classList.toggle('hidden', lightboxSet.length <= 1);
+  lightboxNext.classList.toggle('hidden', lightboxSet.length <= 1);
+}
+
+function updateLightboxView(type) {
+  const id = lightboxSet[lightboxIndex];
+  const f = files.find((x) => x.id === id);
+  if (!f) return;
+  lightboxImg.src = type === 'result' ? f.resultDataUrl : f.previewUrl;
+  lightboxCaption.textContent = lightboxSet.length > 1 ? `${lightboxIndex + 1} / ${lightboxSet.length}` : '';
+}
+
+function stepLightbox(delta) {
+  if (lightboxSet.length <= 1) return;
+  lightboxIndex = (lightboxIndex + delta + lightboxSet.length) % lightboxSet.length;
+  updateLightboxView('result');
+}
+
+function closeLightbox() { lightbox.hidden = true; }
+
+document.getElementById('lightbox-close').addEventListener('click', closeLightbox);
+lightboxPrev.addEventListener('click', () => stepLightbox(-1));
+lightboxNext.addEventListener('click', () => stepLightbox(1));
+lightbox.addEventListener('click', (e) => { if (e.target === lightbox) closeLightbox(); });
+document.addEventListener('keydown', (e) => {
+  if (lightbox.hidden) return;
+  if (e.key === 'ArrowLeft') stepLightbox(-1);
+  else if (e.key === 'ArrowRight') stepLightbox(1);
+  else if (e.key === 'Escape') closeLightbox();
+});
+
+renderAll();
+</script>
+</body>
+</html>
